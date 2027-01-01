@@ -15,7 +15,7 @@ local lxp = require "lxp"
 local threat = {}
 
 local defaults = {
-	depth = 50,				-- depth of tags
+	depth = 50,				-- depth of tags, and of the groups in an element declaration
 	allowDTD = true,		-- is a DTD allowed
 
 	-- counts
@@ -77,8 +77,8 @@ function threat.new(callbacks, separator, merge_character_data)
 			"EndDoctypeDecl",
 			"EndElement",
 			"EndNamespaceDecl",
-			"ExternalEntityRef",
-			"NotStandalone",
+			--"ExternalEntityRef", -- has no checks, and an empty callback
+			--"NotStandalone",     -- makes the parser refuse the document
 			"NotationDecl",
 			"ProcessingInstruction",
 			"StartCdataSection",
@@ -501,20 +501,23 @@ function threat.new(callbacks, separator, merge_character_data)
 						end
 					end
 
-					if checkName then
-						local function checkChild(child)
-							if child.name and not checkName(child.name) then
+					if checkName or checks.depth then
+						local function checkChild(child, depth)
+							if checks.depth and depth > checks.depth then
+								return threat_error("structure is too deep")
+							end
+							if checkName and child.name and not checkName(child.name) then
 								return
 							end
 							for _, subchild in ipairs(child.children or {}) do
-								if not checkChild(subchild) then
+								if not checkChild(subchild, depth + 1) then
 									return
 								end
 							end
 							return true
 						end
 
-						if not checkChild { name = name, children = children } then
+						if not checkChild({ name = name, children = children }, 0) then
 							return
 						end
 					end

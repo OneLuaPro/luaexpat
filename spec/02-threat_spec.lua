@@ -151,6 +151,29 @@ describe("threats", function()
 			assert.falsy(r)
 		end)
 
+
+		it("accepts element declarations on the edge (3)", function()
+			local r, err = p:parse("<!DOCTYPE a [<!ELEMENT a (((b|c)))>]><a/>")
+			assert.equal(nil, err)
+			assert.truthy(r)
+		end)
+
+
+		it("blocks element declarations over the edge (4)", function()
+			local r, err = p:parse("<!DOCTYPE a [<!ELEMENT a ((((b|c))))>]><a/>")
+			assert.equal("structure is too deep", err)
+			assert.falsy(r)
+		end)
+
+
+		it("blocks very deep element declarations", function()
+			local p = require("lxp.threat").new { threat = {} }
+			local r, err = p:parse("<!DOCTYPE a [<!ELEMENT a " .. ("("):rep(200000) ..
+				"b" .. (")"):rep(200000) .. ">]><a/>")
+			assert.equal("structure is too deep", err)
+			assert.falsy(r)
+		end)
+
 	end)
 
 
@@ -196,6 +219,45 @@ describe("threats", function()
 
 			assert.equal("DTD is not allowed", err)
 			assert.falsy(r)
+		end)
+
+	end)
+
+
+
+	describe("external entities:", function()
+
+		it("accepts an external DTD without a callback", function()
+			local p = require("lxp.threat").new { threat = {} }
+			local r, err = p:parse([[<!DOCTYPE a SYSTEM "a.dtd"><a/>]])
+			assert.equal(nil, err)
+			assert.equal(p, r)
+		end)
+
+
+		it("skips an external entity without a callback", function()
+			local text = ""
+			local p = require("lxp.threat").new {
+				threat = {},
+				CharacterData = function(_, data) text = text .. data end,
+			}
+			local r, err = p:parse([[<!DOCTYPE a [<!ENTITY e SYSTEM "e">]><a>1&e;2</a>]])
+			assert.equal(nil, err)
+			assert.equal(p, r)
+			assert.equal("12", text)
+		end)
+
+
+		it("obeys the result of a NotStandalone callback", function()
+			local result
+			local cbs = { threat = {}, NotStandalone = function() return result end }
+			local doc = [[<!DOCTYPE a SYSTEM "a.dtd"><a/>]]
+			result = true
+			assert.truthy(require("lxp.threat").new(cbs):parse(doc))
+			result = false
+			local r, err = require("lxp.threat").new(cbs):parse(doc)
+			assert.falsy(r)
+			assert.equal("document is not standalone", err)
 		end)
 
 	end)

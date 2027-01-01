@@ -97,7 +97,8 @@ To protect against this make sure to set the maximum buffer size (option <em>buf
 <p>Structural checks:</p>
 <ul>
 	<li><strong>depth</strong> max depth of tags, child elements like Text or Comments are
-	not counted as another level. Default 50.</li>
+	not counted as another level. Default 50.
+	The limit also applies to nested groups in an element declaration of a DTD.</li>
 	<li><strong>allowDTD</strong> boolean indicating whether DTDs are allowed. Default
 	<code>true</code>.</li>
 	<li><strong>maxChildren</strong> max number of children (Element, Text, Comment,
