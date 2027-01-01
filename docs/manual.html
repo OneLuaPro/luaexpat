@@ -159,7 +159,9 @@ document will be closed and an error will be returned;</p>
 	<dt><strong>parser:close()</strong></dt>
 	<dd>Closes the parser, freeing all memory used by it. A call to
 	parser:close() without a previous call to parser:parse() could
-	result in an error. Returns the parser object on success.</dd>
+	result in an error. Returns the parser object on success.
+	Raises an error if called in a callback of the same parser; use
+	<em>parser:stop()</em> there.</dd>
 
 	<dt><strong>parser:getbase()</strong></dt>
 	<dd>Returns the base for resolving relative URIs.</dd>
@@ -176,7 +178,9 @@ document will be closed and an error will be returned;</p>
 	successful. If the parser finds an error it returns five
 	results: <em>nil</em>, <em>msg</em>, <em>line</em>, <em>col</em>, and
 	<em>pos</em>, which are the error message, the line number,
-	column number and absolute position of the error in the XML document.
+	column number and absolute position of the error in the XML document.<br/>
+	An error in a callback is raised again by this function. It also raises
+	an error if called in a callback of the same parser.
 <pre class="example">
 local cb = {}    -- table with callbacks
 local doc = "&lt;root&gt;xml doc&lt;/root&gt;"

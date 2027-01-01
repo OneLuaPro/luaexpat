@@ -617,6 +617,76 @@ describe("lxp:", function()
 		end)
 
 
+		describe("external entities", function()
+
+			local doc = [[<!DOCTYPE a [<!ENTITY e SYSTEM "e">]><a>1&e;2</a>]]
+
+			-- parses 'doc' with the text for the entity and returns the callbacks
+			local function parse_entity(text, separator)
+				local p = test_parser({
+					"StartElement", "EndElement", "CharacterData",
+					ExternalEntityRef = function(p, child)
+						assert.equal(child, child:parse(text))
+						assert.equal(child, child:parse())
+						child:close()
+						return true
+					end
+				}, separator)
+				assert(p:parse(doc))
+				assert(p:parse())
+				p:close()
+				return cbdata
+			end
+
+
+			it("can be plain text", function()
+				assert.same({
+					{ "StartElement", "a", {} },
+					{ "CharacterData", "1" },
+					{ "CharacterData", "text" },
+					{ "CharacterData", "2" },
+					{ "EndElement", "a" },
+				}, parse_entity("text"))
+			end)
+
+
+			it("can end with text", function()
+				assert.same({
+					{ "StartElement", "a", {} },
+					{ "CharacterData", "1" },
+					{ "StartElement", "b", {} },
+					{ "EndElement", "b" },
+					{ "CharacterData", "\n" },
+					{ "CharacterData", "2" },
+					{ "EndElement", "a" },
+				}, parse_entity("<b/>\n"))
+			end)
+
+
+			it("can have long text", function()
+				local text = ("x"):rep(100000)
+				assert.equal(text, parse_entity(text)[3][2])
+			end)
+
+
+			it("have attributes in order", function()
+				assert.same({ "x", "y", x = "1", y = "2" },
+					parse_entity([[<b x="1" y="2"/>]])[3][3])
+			end)
+
+
+			it("raise errors of their callbacks", function()
+				local p = test_parser {
+					StartElement = function(p, name) assert(name ~= "b", "oops") end,
+					ExternalEntityRef = function(p, child) return child:parse("<b/>") end
+				}
+				assert.matches.error(function() p:parse(doc) end, "oops")
+			end)
+
+		end)
+
+
+
 
 		describe("Element Declarations", function()
 
@@ -997,7 +1067,79 @@ describe("lxp:", function()
 
 
 
+		it("handles deeply nested element declarations", function()
+			local depth = 50000
+			local children
+			local p = test_parser {
+				ElementDecl = function(p, name, type, quantifier, c) children = c end
+			}
+			assert(p:parse("<!DOCTYPE a [<!ELEMENT a " .. ("("):rep(depth) .. "b" ..
+				(")"):rep(depth) .. ">]><a/>"))
+			p:close()
+			local count = 0
+			while children do
+				count = count + 1
+				assert.equal(1, #children)
+				if not children[1].children then
+					assert.same({ type = "NAME", name = "b" }, children[1])
+				end
+				children = children[1].children
+			end
+			assert.equal(depth, count)
+		end)
+
+
+
 		describe("error handling", function()
+
+			it("parse in a callback", function()
+				local ok, err
+				local p = test_parser {
+					"CharacterData",
+					StartElement = function(p, name)
+						if name == "b" then ok, err = pcall(p.parse, p, "<c/>") end
+					end
+				}
+				assert(p:parse("<a>1<b>2</b>3</a>"))
+				p:close()
+				assert.is_false(ok)
+				assert.matches("cannot call parse in a callback", err, 1, true)
+				assert.same({
+					{ "CharacterData", "1" },
+					{ "CharacterData", "2" },
+					{ "CharacterData", "3" },
+				}, cbdata)
+			end)
+
+
+			it("close in a callback", function()
+				local ok, err
+				local p = test_parser {
+					"EndElement",
+					StartElement = function(p) ok, err = pcall(p.close, p) end
+				}
+				assert(p:parse("<a></a>"))
+				p:close()
+				assert.is_false(ok)
+				assert.matches("cannot close a parser in its own callback", err, 1, true)
+				assert.same({ { "EndElement", "a" } }, cbdata)
+			end)
+
+
+			it("callback that is not a function", function()
+				local cbs = { StartElement = function() end }
+				local p = lxp.new(cbs)
+				assert(p:parse("<a>"))
+				cbs.StartElement = "wrong"
+				assert.matches.error(function()
+					p:parse("<b/>")
+				end, "lxp 'StartElement' callback is not a function")
+				cbs.StartElement = nil
+				assert(p:parse("<c/></a>"))
+				p:close()
+			end)
+
+
 
 			it("bad xml", function()
 				local p = test_parser {}

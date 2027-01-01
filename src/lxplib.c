@@ -6,6 +6,7 @@
 
 
 #include <assert.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,6 +41,13 @@
 #endif
 
 
+/*
+** A string longer than XML_Parse can take at once (the length is an int) is
+** parsed in pieces of this size
+*/
+#define PIECESIZE	((size_t)1 << 26)
+
+
 enum XPState {
   XPSpre,  /* parser just initialized */
   XPSok,   /* state while parsing */
@@ -55,6 +63,7 @@ struct lxp_userdata {
   enum XPState state;
   luaL_Buffer *b;  /* to concatenate sequences of cdata pieces */
   int bufferCharData; /* whether to buffer cdata pieces */
+  int parsing;  /* whether XML_Parse is running (i.e. we may be in a callback) */
 };
 
 typedef struct lxp_userdata lxp_userdata;
@@ -78,6 +87,9 @@ static lxp_userdata *createlxp (lua_State *L) {
   xpu->parser = NULL;
   xpu->L = NULL;
   xpu->state = XPSpre;
+  xpu->b = NULL;
+  xpu->bufferCharData = 1;
+  xpu->parsing = 0;
   luaL_getmetatable(L, ParserType);
   lua_setmetatable(L, -2);
   return xpu;
@@ -96,15 +108,24 @@ static void lxpclose (lua_State *L, lxp_userdata *xpu) {
 
 
 /*
-** Auxiliary function to call a Lua handle
+** Keep the error message on the top of the stack until expat has returned.
+** An error must not be raised earlier, it would jump out of XML_Parse.
+*/
+static void saveerror (lxp_userdata *xpu) {
+  xpu->state = XPSerror;
+  xpu->errorref = luaL_ref(xpu->L, LUA_REGISTRYINDEX);
+}
+
+
+/*
+** Auxiliary function to call a Lua handle. There are no results on the stack
+** if the state is XPSerror afterwards.
 */
 static void docall (lxp_userdata *xpu, int nargs, int nres) {
   lua_State *L = xpu->L;
   assert(xpu->state == XPSok);
-  if (lua_pcall(L, nargs + 1, nres, 0) != 0) {
-    xpu->state = XPSerror;
-    xpu->errorref = luaL_ref(L, LUA_REGISTRYINDEX);  /* error message */
-  }
+  if (lua_pcall(L, nargs + 1, nres, 0) != 0)
+    saveerror(xpu);  /* error message */
 }
 
 
@@ -135,7 +156,10 @@ static int getHandle (lxp_userdata *xpu, const char *handle) {
     return 0;
   }
   if (!lua_isfunction(L, -1)) {
-    luaL_error(L, "lxp '%s' callback is not a function", handle);
+    lua_pop(L, 1);
+    lua_pushfstring(L, "lxp '%s' callback is not a function", handle);
+    saveerror(xpu);
+    return 0;
   }
   lua_pushvalue(L, 1);  /* first argument in every call (self) */
   return 1;
@@ -246,16 +270,28 @@ static int f_ExternaEntity (XML_Parser p, const char *context,
   if (getHandle(xpu, ExternalEntityKey) == 0) return 1;  /* no handle */
   child = createlxp(L);
   child->parser = XML_ExternalEntityParserCreate(p, context, NULL);
-  if (!child->parser)
-    luaL_error(L, "XML_ParserCreate failed");
+  if (!child->parser) {
+    lua_pop(L, 3);  /* callback, self, child */
+    lua_pushliteral(L, "XML_ParserCreate failed");
+    saveerror(xpu);
+    return 0;
+  }
+  /* The child inherits the user data of its father, but it needs its own: it
+     runs in another call of 'parse', with its own stack and buffer */
+  XML_SetUserData(child->parser, child);
+  child->bufferCharData = xpu->bufferCharData;
   lua_getuservalue(L, 1);
   lua_setuservalue(L, -2); /* child uses the same table of its father */
   lua_pushstring(L, base);
   lua_pushstring(L, systemId);
   lua_pushstring(L, publicId);
   docall(xpu, 4, 1);
-  status = lua_toboolean(L, -1);
-  lua_pop(L, 1);
+  if (xpu->state == XPSerror)
+    status = 0;
+  else {
+    status = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+  }
   lxpclose(L, child);
   return status;
 }
@@ -301,6 +337,7 @@ static int f_NotStandalone (void *ud) {
   lua_State *L = xpu->L;
   if (getHandle(xpu, NotStandaloneKey) == 0) return 1;  /* no handle */
   docall(xpu, 0, 1);
+  if (xpu->state == XPSerror) return 0;
   status = lua_toboolean(L, -1);
   lua_pop(L, 1);
   return status;
@@ -406,30 +443,56 @@ static int PushElementDeclQuant(lua_State *L, XML_Content *model) {
   }
 }
 
+/*
+** Fills the table on the top of the stack with the children of 'model'. The
+** document decides how deep they are nested, so this function must not be
+** recursive. Children that have children themselves wait in a queue, as pairs
+** of the model and the table to fill.
+*/
 static void PushElementDeclChildren(lua_State *L, XML_Content *model) {
-  lua_checkstack(L, 4);
-  int i;
+  int first = 1, last = 0;  /* part of the queue that is in use */
+  int queue;
+  unsigned int i;
   XML_Content *child;
-  for (i = 0; i < model->numchildren; i++) {
-    child = model->children+i;
-    lua_newtable(L);
-    PushElementDeclType(L, child);
-    lua_setfield(L, -2, "type");
-    if (PushElementDeclQuant(L, child) != 0) {
-      lua_setfield(L, -2, "quantifier");
-    }
-    if (child->name != NULL) {
-      lua_pushstring(L, child->name);
-      lua_setfield(L, -2, "name");
-    }
-    if (child->numchildren > 0 ) {
+  lua_newtable(L);
+  queue = lua_gettop(L);
+  lua_pushvalue(L, -2);  /* table to fill */
+  for (;;) {
+    for (i = 0; i < model->numchildren; i++) {
+      child = model->children+i;
       lua_newtable(L);
-      PushElementDeclChildren(L, child);
-      lua_setfield(L, -2, "children");
-    }
+      PushElementDeclType(L, child);
+      lua_setfield(L, -2, "type");
+      if (PushElementDeclQuant(L, child) != 0) {
+        lua_setfield(L, -2, "quantifier");
+      }
+      if (child->name != NULL) {
+        lua_pushstring(L, child->name);
+        lua_setfield(L, -2, "name");
+      }
+      if (child->numchildren > 0 ) {
+        lua_newtable(L);
+        lua_pushlightuserdata(L, child);
+        lua_rawseti(L, queue, ++last);
+        lua_pushvalue(L, -1);
+        lua_rawseti(L, queue, ++last);
+        lua_setfield(L, -2, "children");
+      }
 
-    lua_rawseti(L, -2, i+1);
+      lua_rawseti(L, -2, (int)i+1);
+    }
+    lua_pop(L, 1);  /* table is complete */
+    if (first > last) break;
+    lua_rawgeti(L, queue, first);
+    model = (XML_Content *)lua_touserdata(L, -1);
+    lua_pop(L, 1);
+    lua_pushnil(L);
+    lua_rawseti(L, queue, first++);
+    lua_rawgeti(L, queue, first);
+    lua_pushnil(L);
+    lua_rawseti(L, queue, first++);
   }
+  lua_pop(L, 1);  /* queue */
 }
 
 static void f_ElementDecl (void *ud, const char *name, XML_Content *model) {
@@ -650,16 +713,31 @@ static int getcallbacks (lua_State *L) {
 static int parse_aux (lua_State *L, lxp_userdata *xpu, const char *s,
                       size_t len) {
   luaL_Buffer b;
-  int status;
+  enum XML_Status status;
   xpu->L = L;
   xpu->state = XPSok;
   xpu->b = &b;
   lua_settop(L, 2);
   getcallbacks(L);
-  status = XML_Parse(xpu->parser, s, (int)len, s == NULL);
+  xpu->parsing = 1;
+  if (len > INT_MAX) {
+    do {
+      status = XML_Parse(xpu->parser, s, (int)PIECESIZE, 0);
+      s += PIECESIZE;
+      len -= PIECESIZE;
+    } while (len > PIECESIZE && status == XML_STATUS_OK &&
+             xpu->state != XPSerror);
+    if (status == XML_STATUS_OK && xpu->state != XPSerror)
+      status = XML_Parse(xpu->parser, s, (int)len, 0);
+  }
+  else
+    status = XML_Parse(xpu->parser, s, (int)len, s == NULL);
   if (xpu->state == XPSstring) dischargestring(xpu);
+  xpu->parsing = 0;
   if (xpu->state == XPSerror) {  /* callback error? */
     lua_rawgeti(L, LUA_REGISTRYINDEX, xpu->errorref);  /* get original msg. */
+    luaL_unref(L, LUA_REGISTRYINDEX, xpu->errorref);
+    xpu->errorref = LUA_REFNIL;
     lua_error(L);
   }
   if (s == NULL) xpu->state = XPSfinished;
@@ -675,8 +753,10 @@ static int parse_aux (lua_State *L, lxp_userdata *xpu, const char *s,
 
 static int lxp_parse (lua_State *L) {
   lxp_userdata *xpu = checkparser(L, 1);
-  size_t len;
+  size_t len = 0;
   const char *s = luaL_optlstring(L, 2, NULL, &len);
+  if (xpu->parsing)
+    return luaL_error(L, "cannot call parse in a callback of the same parser");
   if (xpu->state == XPSfinished) {
     if (s != NULL) {
       lua_pushnil(L);
@@ -695,6 +775,8 @@ static int lxp_close (lua_State *L) {
   int status = 1;
   lxp_userdata *xpu = (lxp_userdata *)luaL_checkudata(L, 1, ParserType);
   luaL_argcheck(L, xpu, 1, "expat parser expected");
+  if (xpu->parsing)
+    return luaL_error(L, "cannot close a parser in its own callback");
   if (xpu->state != XPSfinished)
     status = parse_aux(L, xpu, NULL, 0);
   lxpclose(L, xpu);
