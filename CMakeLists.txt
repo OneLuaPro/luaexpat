@@ -120,8 +120,34 @@ else()
 endif()
 
 # ------------------------------------------------------------------------------
-# Install DLL, Lua modules and test suite
+# Documentation (Pandoc)
+# The filter doc/luaexpat.lua compares the page with the sources. The HTML files
+# in docs/ belong to the original luaexpat and are not installed.
+find_program(PANDOC_EXECUTABLE pandoc DOC "Path to pandoc executable")
+if(NOT PANDOC_EXECUTABLE)
+  message(FATAL_ERROR "Pandoc not found, it is needed to create luaexpat.html.")
+endif()
+set(DOC_SOURCE "${PROJECT_BINARY_DIR}/luaexpat.md")
+configure_file(doc/luaexpat.md.in "${DOC_SOURCE}" @ONLY)
+set(DOC_HTML "${PROJECT_BINARY_DIR}/luaexpat.html")
+add_custom_command(
+  OUTPUT "${DOC_HTML}"
+  COMMAND ${PANDOC_EXECUTABLE} "${DOC_SOURCE}"
+  -f gfm -t html5 -s --metadata title=LuaExpat --metadata lang=en
+  --lua-filter doc/luaexpat.lua --toc --toc-depth=2
+  --embed-resources --css doc/luaexpat.css -o "${DOC_HTML}"
+  DEPENDS "${DOC_SOURCE}" doc/luaexpat.lua doc/luaexpat.css
+  src/lxplib.c src/lxp/lom.lua src/lxp/threat.lua src/lxp/totable.lua
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  COMMENT "Converting luaexpat.md to luaexpat.html"
+  VERBATIM
+)
+add_custom_target(luaexpat_doc ALL DEPENDS "${DOC_HTML}")
+
+# ------------------------------------------------------------------------------
+# Install DLL, Lua modules, documentation and test suite
 install(TARGETS lxp RUNTIME DESTINATION ${INSTALL_TOP_CDIR})
 install(DIRECTORY src/lxp DESTINATION ${INSTALL_TOP_LDIR}
   FILES_MATCHING PATTERN "*.lua")
+install(FILES "${DOC_HTML}" DESTINATION ${INSTALL_DOCDIR})
 install(DIRECTORY spec DESTINATION ${INSTALL_DOCDIR})

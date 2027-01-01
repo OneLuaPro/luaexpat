@@ -1,0 +1,566 @@
+<!-- Source of luaexpat.html, based on the documentation of LuaExpat in docs/.
+     CMake fills in the versions, doc/luaexpat.lua checks the page. -->
+
+# LuaExpat in OneLuaPro
+
+LuaExpat reads XML documents. OneLuaPro contains version @LUAEXPAT_VERSION@ of [LuaExpat](https://github.com/lunarmodules/luaexpat), built with the library [Expat](https://libexpat.github.io/) @expat_VERSION@, and some fixes of its own. It consists of four modules:
+
+| Module | Use it to |
+|---|---|
+| [`lxp.totable`](#lxp.totable) | read a whole document into a compact Lua table, for example a configuration file |
+| [`lxp.lom`](#lxp.lom) | read a whole document into a Lua table that keeps attributes and children apart |
+| [`lxp`](#lxp) | process a document piece by piece with callbacks, also if it is larger than the memory |
+| [`lxp.threat`](#lxp.threat) | do the same with documents from unknown sources, with limits for size and structure |
+
+The shortest way to the content of a small document:
+
+```lua
+local totable = require "lxp.totable"
+
+local doc = [[
+<person id="123">
+   <first>John</first>
+   <last>Doe</last>
+</person>]]
+
+local person = totable.torecord(totable.clean(assert(totable.parse(doc))))
+print(person.id, person.first, person.last)     --> 123    John    Doe
+```
+
+LuaExpat only reads XML, it has no functions to write it. All strings that it returns are UTF-8, whatever encoding the document has.
+
+# lxp
+
+The module `lxp` is a parser in the style of SAX, the *Simple API for XML*. It does not build a table. It calls a Lua function, the callback, for each part of the document: for the start of an element, for text, for a comment and so on. The document can be passed in pieces of any size.
+
+```lua
+local lxp = require "lxp"
+
+local depth = 0
+local parser = lxp.new {
+   StartElement = function (parser, name, attributes)
+      print(("  "):rep(depth) .. "start " .. name)
+      depth = depth + 1
+   end,
+   EndElement = function (parser, name)
+      depth = depth - 1
+      print(("  "):rep(depth) .. "end " .. name)
+   end,
+}
+
+assert(parser:parse("<list><item/>"))   -- a part of the document
+assert(parser:parse("</list>"))         -- the rest
+assert(parser:parse())                  -- end of the document
+parser:close()
+
+--> start list
+-->   start item
+-->   end item
+--> end list
+```
+
+The call of `parse` without an argument is important: only there the parser can find out that the document is not complete.
+
+```lua
+local lxp = require "lxp"
+
+local parser = lxp.new {}
+print(parser:parse("<one><two>some text</two>") == parser)     --> true
+print(parser:parse())                     --> nil   no element found   1   26   26
+```
+
+## Creating a parser
+
+### lxp.new(callbacks [, separator [, merge]])
+
+Creates a parser and returns it.
+
+- `callbacks` is a table with the [callbacks](#callbacks).
+- `separator` is a character. It switches on the processing of namespaces, see [Namespaces](#namespaces).
+- `merge` decides what happens to text that Expat delivers in several pieces. Normally LuaExpat joins them, so that `CharacterData` is called once for the whole text. With `false` it is called for each piece, which saves memory with very long text.
+
+### Values of the module
+
+| Name | Content |
+|---|---|
+| `lxp._VERSION` | version of LuaExpat, such as `LuaExpat @LUAEXPAT_VERSION@` |
+| `lxp._EXPAT_VERSION` | version of Expat, such as `expat_@expat_VERSION@` |
+| `lxp._EXPAT_FEATURES` | table with the options Expat was built with |
+| `lxp._DESCRIPTION`, `lxp._COPYRIGHT` | description and copyright |
+
+## Methods of a parser
+
+### parser:parse([data])
+
+Processes the next part of the document, the string `data`. Without an argument it finishes the document.
+
+Returns the parser. If there is an error in the document, it returns five values: `nil`, the message, and the line, column and byte position of the error, each counted from 1.
+
+An error in a callback is raised again by `parse`. It is also an error to call `parse` in a callback of the same parser.
+
+### parser:close()
+
+Finishes the document if this has not happened yet, and frees the memory of the parser. Returns the parser. If the document is not complete or has an error, `close` raises an error.
+
+It is an error to call `close` in a callback of the same parser, use `parser:stop()` there.
+
+### parser:stop()
+
+Ends the processing from within a callback, for example if you have found what you were looking for. `parse` then returns `nil` and the message `parsing aborted`. The parser does not accept any more data. Returns `true` if it was stopped.
+
+### parser:pos()
+
+Returns the current line, column and byte position, each counted from 1.
+
+### parser:getcurrentbytecount()
+
+Returns the number of bytes of the document that belong to the current event, outside of a callback 0. In `CharacterData` the value is only useful if the parser was created with `merge = false`.
+
+### parser:getcallbacks()
+
+Returns the table with the callbacks. This is a simple way to give the callbacks access to your own data, see [`_nonstrict`](#callbacks).
+
+### parser:setencoding(encoding)
+
+Sets the encoding of the document: `"UTF-8"`, `"UTF-16"`, `"ISO-8859-1"` or `"US-ASCII"`. It overrides the one in the XML declaration. Only possible before the first call of `parse`. Returns the parser.
+
+### parser:setbase(base)
+
+Sets the base address, a string that the callbacks for external entities get as `base`. Returns the parser.
+
+### parser:getbase()
+
+Returns the string set with `setbase`, or `nil`.
+
+### parser:returnnstriplet(enable)
+
+With `true`, names with a namespace also contain the prefix, see [Namespaces](#namespaces). Only possible before the first call of `parse`. Returns the parser.
+
+### parser:setblamaxamplification(factor)
+
+Expat stops a document whose entities expand to an extremely long text, known as *billion laughs attack*. This method sets the largest factor allowed between the size of the document and the size of the expanded text. The default of Expat is 100. Returns the parser.
+
+### parser:setblathreshold(bytes)
+
+Sets the size of the expanded text, in bytes, from which on the factor is checked. The default of Expat is 8 MiB. Returns the parser.
+
+## Callbacks
+
+The callbacks are functions in the table for `lxp.new`, stored under the names listed below. You only define those that you need. The first argument is always the parser itself, so the same functions can serve several parsers.
+
+- A wrong name is an error, unless the table has a field `_nonstrict` with any value but `nil`. Then it can contain other fields, too, for example your own data.
+- You can replace a callback at any time. But LuaExpat only uses callbacks that were in the table when the parser was created. Use the value `false` for a callback that you want to set later.
+
+### Content of the document
+
+These are enough for most programs.
+
+#### StartElement(parser, name, attributes)
+
+Start of the element `name`. The table `attributes` contains the values of the attributes by name. Its array part contains the names in the order of the document. Attributes that only have a default value from the DTD are not in the array part.
+
+```lua
+local lxp = require "lxp"
+
+local parser = lxp.new {
+   StartElement = function (parser, name, attributes)
+      for _, key in ipairs(attributes) do
+         print(name, key, attributes[key])
+      end
+   end
+}
+assert(parser:parse('<book title="Programming in Lua" edition="4"/>'))
+parser:close()
+
+--> book   title     Programming in Lua
+--> book   edition   4
+```
+
+#### EndElement(parser, name)
+
+End of the element `name`, also for an empty element such as `<br/>`.
+
+#### CharacterData(parser, text)
+
+Text between the tags, including blanks and line breaks. Entities such as `&amp;` are already replaced.
+
+#### Comment(parser, text)
+
+A comment, without `<!--` and `-->`.
+
+#### ProcessingInstruction(parser, target, data)
+
+A processing instruction such as `<?target data?>`. `target` is the first word, `data` the rest without the blanks between them.
+
+#### StartCdataSection(parser)
+
+Start of a CDATA section. Its text comes with `CharacterData`.
+
+#### EndCdataSection(parser)
+
+End of a CDATA section.
+
+#### XmlDecl(parser, version, encoding, standalone)
+
+The XML declaration at the start of the document. `encoding` is `nil` if it is missing, `standalone` is a boolean or `nil`.
+
+#### Default(parser, text)
+
+All parts of the document for which there is no callback. References to internal entities are not replaced any more if this callback exists, they are passed to it as text.
+
+#### DefaultExpand(parser, text)
+
+Like `Default`, but the entities are still replaced.
+
+### Namespace declarations
+
+Only called if the parser was created with a separator, see [Namespaces](#namespaces).
+
+#### StartNamespaceDecl(parser, prefix, uri)
+
+A namespace declaration in a start tag, called before `StartElement`. `prefix` is `nil` for the default namespace.
+
+#### EndNamespaceDecl(parser, prefix)
+
+End of the element with the declaration, called after `EndElement`.
+
+### External entities
+
+#### ExternalEntityRef(parser, subparser, base, systemId, publicId)
+
+The document refers to another file. The callback can read it and pass the content to `subparser`, a parser with the same callbacks. It has to return `true`, otherwise `parse` ends with an error. `base` is the string set with `setbase`, `systemId` is the address in the document, `publicId` is mostly `nil`. Without this callback the reference is skipped.
+
+```lua
+local lxp = require "lxp"
+
+local files = { ["chapter1.xml"] = "<chapter>Hello</chapter>" }
+
+local parser = lxp.new {
+   CharacterData = function (parser, text)
+      print(text)
+   end,
+   ExternalEntityRef = function (parser, subparser, base, systemId)
+      assert(subparser:parse(files[systemId]))
+      assert(subparser:parse())
+      subparser:close()
+      return true
+   end,
+}
+assert(parser:parse [[
+<!DOCTYPE book [<!ENTITY one SYSTEM "chapter1.xml">]>
+<book>&one;</book>]])
+parser:close()                          --> Hello
+```
+
+> Do not open every file or address that a document asks for. With a document from an unknown source, somebody could read files of your computer this way. As in the example, only use names that you know.
+
+#### NotStandalone(parser)
+
+The document has an external DTD or refers to a parameter entity, and is not declared as `standalone="yes"`. If the callback does not return `true`, `parse` ends with an error.
+
+#### SkippedEntity(parser, name, isParameter)
+
+An entity was not replaced, because its declaration was not read or because there is a callback `Default`.
+
+### Document type definition
+
+Parts of the DTD, in `<!DOCTYPE ...>`. Parameters that are missing in the document are `nil`.
+
+#### StartDoctypeDecl(parser, name, systemId, publicId, hasInternalSubset)
+
+Start of the DTD. `name` is the name of the root element, `hasInternalSubset` is `true` if there are declarations in brackets.
+
+#### EndDoctypeDecl(parser)
+
+End of the DTD.
+
+#### ElementDecl(parser, name, type, quantifier, children)
+
+Declaration of an element. `type` is `"EMPTY"`, `"ANY"`, `"MIXED"`, `"NAME"`, `"CHOICE"` or `"SEQUENCE"`, `quantifier` is `"?"`, `"*"`, `"+"` or `nil`. `children` is `nil` or an array of tables with the fields `name`, `type`, `quantifier` and `children`.
+
+#### AttlistDecl(parser, elementName, attributeName, type, default, required)
+
+Declaration of an attribute, called for each of them.
+
+| In the DTD | `default` | `required` |
+|---|---|---|
+| `#IMPLIED` | `nil` | `false` |
+| `#REQUIRED` | `nil` | `true` |
+| `#FIXED "value"` | the value | `true` |
+| `"value"` | the value | `false` |
+
+#### EntityDecl(parser, name, isParameter, value, base, systemId, publicId, notationName)
+
+Declaration of an entity. An internal one has a `value`, an external one has a `systemId`. `notationName` is only set for entities that are not XML (`NDATA`).
+
+#### NotationDecl(parser, name, base, systemId, publicId)
+
+Declaration of a notation.
+
+#### UnparsedEntityDecl(parser, name, base, systemId, publicId, notationName)
+
+Declaration of an entity that is not XML. Obsolete, use `EntityDecl`.
+
+## Namespaces
+
+Without a separator, LuaExpat does not know namespaces: the prefix is a part of the name, and `xmlns` is a normal attribute. With a separator, the names of elements and attributes consist of the address of the namespace, the separator and the local name. Use a character that does not occur in the addresses. The character `"\0"` is not possible.
+
+```lua
+local lxp = require "lxp"
+
+local doc = '<m:a xmlns:m="http://example.com/"/>'
+
+local function show (separator, triplet)
+   local parser = lxp.new({
+      StartElement = function (parser, name) print(name) end
+   }, separator)
+   parser:returnnstriplet(triplet)
+   assert(parser:parse(doc))
+   parser:close()
+end
+
+show(nil, false)     --> m:a
+show("|", false)     --> http://example.com/|a
+show("|", true)      --> http://example.com/|a|m
+```
+
+# lxp.lom
+
+The *Lua Object Model* (LOM) represents each element as a table:
+
+- `tag` is the name of the element,
+- `attr` is a table with the attributes, by name, and with the names in the array part in the order of the document,
+- the array part contains the children: strings for text and tables for elements.
+
+```lua
+local lom = require "lxp.lom"
+
+local doc = assert(lom.parse('<abc a1="A1" a2="A2">some <b>bold</b> text</abc>'))
+print(doc.tag, doc.attr.a1, doc.attr[2])     --> abc   A1   a2
+print(#doc, doc[1], doc[2].tag, doc[3])      --> 3   some   b   text
+```
+
+Blanks and line breaks between the elements are text, too, and appear in the table.
+
+### lom.parse(input [, options])
+
+Reads a whole document and returns its table. If there is an error in the document, it returns `nil`, the message, line, column and byte position. `input` can be
+
+- a string with the document,
+- a table with strings that form the document one after the other,
+- a function that returns the next part with each call and `nil` at the end,
+- an open file. It is read line by line and not closed.
+
+`options` is a table with these fields:
+
+| Field | Meaning |
+|---|---|
+| `separator` | switches on [namespaces](#namespaces), as in `lxp.new` |
+| `threat` | table with the [limits](#limits) of `lxp.threat`. The document is then read with that module. |
+
+### lom.find_elem(node, tag)
+
+Returns the first element with the name `tag`, or `nil`. The search starts with `node` itself and includes all levels below it.
+
+### lom.list_children(node [, tag])
+
+Iterator over the elements directly below `node`, without the text. With `tag`, only over those with this name.
+
+```lua
+local lom = require "lxp.lom"
+
+local doc = assert(lom.parse [[
+<shop>
+   <item>apple</item>
+   <item>pear</item>
+   <owner>Ann</owner>
+</shop>]])
+
+for item in lom.list_children(doc, "item") do
+   print(item[1])
+end
+print(lom.find_elem(doc, "owner")[1])
+
+--> apple
+--> pear
+--> Ann
+```
+
+# lxp.totable
+
+This module also represents each element as a table, but in a more compact form:
+
+- index 0 is the name of the element,
+- the array part contains the children: strings for text and tables for elements,
+- the attributes are fields of the same table. Default values from the DTD are missing.
+
+### totable.parse(input [, options])
+
+Like [`lom.parse`](#lom.parse), with the other form of the table.
+
+### totable.clean(t)
+
+Removes all text that only consists of blanks and line breaks, on all levels. Changes the table and returns it.
+
+### totable.torecord(t)
+
+Turns elements that only contain text into fields: `{ [0] = "first", "John" }` becomes `first = "John"`, on all levels. Changes the table and returns it. Call `totable.clean` before.
+
+- The attributes of such an element are lost.
+- If there is already a field with this name, the element stays as it is. So of several elements with the same name, only the first one becomes a field.
+
+```lua
+local totable = require "lxp.totable"
+
+local t = assert(totable.parse [[
+<person id="123">
+   <first>John</first>
+   <last>Doe</last>
+</person>]])
+print(t[0], t.id, #t)                        --> person   123   5
+
+totable.clean(t)
+print(#t, t[1][0], t[1][1], t[2][0])         --> 2   first   John   last
+
+totable.torecord(t)
+print(#t, t.first, t.last)                   --> 0   John   Doe
+```
+
+# lxp.threat
+
+A document from an unknown source can be made to cost a lot of time and memory. This module is a parser like `lxp`, with the same callbacks and methods, that stops if a document exceeds certain limits.
+
+### threat.new(callbacks [, separator [, merge]])
+
+Creates a parser as [`lxp.new`](#lxp.new) does. The table `callbacks` also needs a field `threat` with the limits, an empty table is enough for the default values.
+
+If a limit is exceeded, `parse` returns `nil`, the message, line, column and byte position. For the limits `document` and `buffer` there is no position.
+
+There are two differences to `lxp`:
+
+- `false` is not a placeholder for a callback here. Use an empty function if you want to switch a callback off and on.
+- The `subparser` of [`ExternalEntityRef`](#ExternalEntityRef) is a normal parser. The limits `document` and `buffer` do not apply to it.
+
+```lua
+local threat = require "lxp.threat"
+
+local parser = threat.new {
+   threat = { depth = 2, maxChildren = 1000 },
+   StartElement = function (parser, name) print(name) end,
+}
+print(parser:parse("<a><b><c/></b></a>"))
+
+--> a
+--> b
+--> nil   structure is too deep   1   7   7
+```
+
+The [limits](#limits) can also be used with `lom.parse` and `totable.parse`:
+
+```lua
+local lom = require "lxp.lom"
+
+print(lom.parse('<!DOCTYPE a><a/>', { threat = { allowDTD = false } }))
+
+--> nil   DTD is not allowed   1   12   12
+```
+
+## Limits
+
+The value `false` switches a limit off. Sizes are in bytes. It is an error to set a limit that needs a `separator` without one.
+
+| Structure | Default | Meaning |
+|---|---|---|
+| `depth` | 50 | nested elements, also nested groups in an element declaration of the DTD |
+| `allowDTD` | `true` | with `false`, a document with a DTD is refused |
+| `maxChildren` | 100 | children of an element: elements, text, comments and processing instructions |
+| `maxAttributes` | 100 | attributes of an element, including default values |
+| `maxNamespaces` | 20 | namespace declarations of all children of an element together, needs a `separator` |
+
+The default of `maxChildren` is low. Increase it for documents with lists.
+
+| Size | Default | Meaning |
+|---|---|---|
+| `document` | 10 MiB | the whole document |
+| `buffer` | 1 MiB | data that the parser has not been able to process yet, see below |
+| `text` | 1 MiB | text between two tags |
+| `attribute` | 1 MiB | value of an attribute |
+| `localName` | 1024 | name of an element or attribute, without a `separator` including the prefix |
+| `prefix` | 1024 | prefix of a name, needs a `separator` |
+| `namespaceUri` | 1024 | address of a namespace, needs a `separator` |
+| `comment` | 1024 | comment |
+| `PITarget` | 1024 | target of a processing instruction |
+| `PIData` | 1024 | data of a processing instruction |
+| `entityName` | 1024 | name of an entity |
+| `entity` | 1024 | value of an entity |
+| `entityProperty` | 1024 | system id, public id and notation name of an entity |
+
+Expat only reports an element when its start tag is complete. So a very long attribute is in memory before its size can be checked. Therefore pass the document in small parts: if the unprocessed rest becomes larger than `buffer`, the parser stops before it has the whole attribute.
+
+# Examples
+
+## Reading a large file
+
+The file is read in blocks, so the memory usage stays low for files of any size. This program counts the elements:
+
+```lua
+local lxp = require "lxp"
+
+local file = assert(io.open("large.xml", "w"))
+file:write("<list>", ("<item>x</item>\n"):rep(10000), "</list>")
+file:close()
+
+local count = {}
+local parser = lxp.new {
+   StartElement = function (parser, name)
+      count[name] = (count[name] or 0) + 1
+   end
+}
+
+for block in io.lines("large.xml", 65536) do
+   local ok, message, line, column = parser:parse(block)
+   if not ok then
+      error(("line %d, column %d: %s"):format(line, column, message))
+   end
+end
+assert(parser:parse())
+parser:close()
+os.remove("large.xml")
+
+print(count.list, count.item)     --> 1   10000
+```
+
+## Text of certain elements
+
+`CharacterData` starts as `false`, a placeholder, and is only set inside the element `title`:
+
+```lua
+local lxp = require "lxp"
+
+local callbacks = { CharacterData = false }
+
+function callbacks.StartElement (parser, name)
+   if name == "title" then
+      callbacks.CharacterData = function (parser, text)
+         print(text)
+      end
+   end
+end
+
+function callbacks.EndElement (parser, name)
+   if name == "title" then
+      callbacks.CharacterData = false
+   end
+end
+
+local parser = lxp.new(callbacks)
+assert(parser:parse [[
+<books>
+   <book><title>Programming in Lua</title><year>2016</year></book>
+   <book><title>Lua &amp; XML</title></book>
+</books>]])
+parser:close()
+
+--> Programming in Lua
+--> Lua & XML
+```
