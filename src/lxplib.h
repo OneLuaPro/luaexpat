@@ -29,4 +29,4 @@
 #define XmlDeclKey			"XmlDecl"
 #define ElementDeclKey			"ElementDecl"
 
-int luaopen_lxp (lua_State *L);
+LUALIB_API int luaopen_lxp (lua_State *L);

@@ -14,6 +14,13 @@
 #if (XML_MAJOR_VERSION == 2 && XML_MINOR_VERSION < 4) || (XML_MAJOR_VERSION < 2)
 #error Expat 2.4 or newer is required
 #endif
+#if XML_MAJOR_VERSION == 2 && XML_MINOR_VERSION < 9
+/* The functions with 64 bit positions are new in Expat 2.9 */
+#define XML_GetCurrentLineNumber64 XML_GetCurrentLineNumber
+#define XML_GetCurrentColumnNumber64 XML_GetCurrentColumnNumber
+#define XML_GetCurrentByteIndex64 XML_GetCurrentByteIndex
+#define XML_GetCurrentByteCount64 XML_GetCurrentByteCount
+#endif
 
 #include "lua.h"
 #include "lauxlib.h"
@@ -58,9 +65,9 @@ static int reporterror (lxp_userdata *xpu) {
   XML_Parser p = xpu->parser;
   lua_pushnil(L);
   lua_pushstring(L, XML_ErrorString(XML_GetErrorCode(p)));
-  lua_pushinteger(L, XML_GetCurrentLineNumber(p));
-  lua_pushinteger(L, XML_GetCurrentColumnNumber(p) + 1);
-  lua_pushinteger(L, XML_GetCurrentByteIndex(p) + 1);
+  lua_pushinteger(L, (lua_Integer)XML_GetCurrentLineNumber64(p));
+  lua_pushinteger(L, (lua_Integer)XML_GetCurrentColumnNumber64(p) + 1);
+  lua_pushinteger(L, (lua_Integer)XML_GetCurrentByteIndex64(p) + 1);
   return 5;
 }
 
@@ -701,9 +708,9 @@ static int lxp_close (lua_State *L) {
 static int lxp_pos (lua_State *L) {
   lxp_userdata *xpu = checkparser(L, 1);
   XML_Parser p = xpu->parser;
-  lua_pushinteger(L, XML_GetCurrentLineNumber(p));
-  lua_pushinteger(L, XML_GetCurrentColumnNumber(p) + 1);
-  lua_pushinteger(L, XML_GetCurrentByteIndex(p) + 1);
+  lua_pushinteger(L, (lua_Integer)XML_GetCurrentLineNumber64(p));
+  lua_pushinteger(L, (lua_Integer)XML_GetCurrentColumnNumber64(p) + 1);
+  lua_pushinteger(L, (lua_Integer)XML_GetCurrentByteIndex64(p) + 1);
   return 3;
 }
 
@@ -768,7 +775,7 @@ static int lxp_bla_activation_threshold (lua_State *L) {
 
 static int lxp_getcurrentbytecount (lua_State* L) {
   lxp_userdata *xpu = checkparser(L, 1);
-  lua_pushinteger(L, XML_GetCurrentByteCount(xpu->parser));
+  lua_pushinteger(L, (lua_Integer)XML_GetCurrentByteCount64(xpu->parser));
   return 1;
 }
 
