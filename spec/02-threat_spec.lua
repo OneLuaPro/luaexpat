@@ -488,6 +488,22 @@ describe("threats", function()
 			assert.falsy(r)
 		end)
 
+
+		it("counts each element on its own", function()
+			local r, err = p:parse('<root xmlns:a="1" xmlns:b="2">' ..
+				('<c xmlns:d="3" xmlns:e="4"/>'):rep(3) .. '</root>')
+			assert.equal(nil, err)
+			assert.truthy(r)
+		end)
+
+
+		it("blocks over the edge in a later element", function()
+			local r, err = p:parse('<root><c xmlns:d="1"/>' ..
+				'<c xmlns:d="1" xmlns:e="2" xmlns:f="3" xmlns:g="4"/></root>')
+			assert.equal("too many namespaces", err)
+			assert.falsy(r)
+		end)
+
 	end)
 
 

@@ -299,6 +299,7 @@ function threat.new(callbacks, separator, merge_character_data)
 				end
 
 				context.charcount = nil -- reset text-length counter
+				context.ns = nil -- reset namespace counter, it belongs to this tag
 
 				context = { children = 0 }
 				local d = #stack
@@ -365,8 +366,8 @@ function threat.new(callbacks, separator, merge_character_data)
 			ncb = function(parser, namespaceName, namespaceUri)
 				-- we're storing in the current context, which is one level up
 				-- from the tag they are intended for. Because the namespace callbacks
-				-- happen before the element callbacks. But for our purposes
-				-- this is fine.
+				-- happen before the element callbacks. StartElement resets the
+				-- counter, so that the siblings of the tag start from 0 again.
 				context.ns = (context.ns or 0) + 1
 				if checks.maxNamespaces and context.ns > checks.maxNamespaces then
 					return threat_error("too many namespaces")

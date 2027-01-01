@@ -475,7 +475,7 @@ The value `false` switches a limit off. Sizes are in bytes. It is an error to se
 | `allowDTD` | `true` | with `false`, a document with a DTD is refused |
 | `maxChildren` | 100 | children of an element: elements, text, comments and processing instructions |
 | `maxAttributes` | 100 | attributes of an element, including default values |
-| `maxNamespaces` | 20 | namespace declarations of all children of an element together, needs a `separator` |
+| `maxNamespaces` | 20 | namespace declarations of an element, needs a `separator` |
 
 The default of `maxChildren` is low. Increase it for documents with lists.
 
